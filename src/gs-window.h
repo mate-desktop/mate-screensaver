@@ -1,7 +1,7 @@
 /* -*- Mode: C; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 8 -*-
  *
  * Copyright (C) 2004-2005 William Jon McCann <mccann@jhu.edu>
- * Copyright (C) 2012-2021 MATE Developers
+ * Copyright (C) 2012-2026 MATE Developers
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -26,6 +26,10 @@
 
 #include <gdk/gdk.h>
 #include <gtk/gtk.h>
+
+#ifdef ENABLE_WAYLAND
+#include <libwlembed-gtk3/libwlembed-gtk3.h>
+#endif
 
 G_BEGIN_DECLS
 
@@ -94,6 +98,9 @@ void        gs_window_cancel_unlock_request (GSWindow  *window);
 
 GSWindow  * gs_window_new                (GdkMonitor *monitor,
                                           gboolean   lock_enabled);
+#ifdef ENABLE_WAYLAND
+void        gs_window_set_wayland_compositor (WleEmbeddedCompositor *compositor);
+#endif
 void        gs_window_show               (GSWindow  *window);
 void        gs_window_destroy            (GSWindow  *window);
 GdkWindow * gs_window_get_gdk_window     (GSWindow  *window);

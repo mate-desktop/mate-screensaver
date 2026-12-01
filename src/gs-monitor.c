@@ -26,11 +26,21 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <string.h>
+
+#ifdef ENABLE_X11
 #include <X11/extensions/scrnsaver.h>
+#endif
 
 #include <glib.h>
 #include <glib-object.h>
+
+#ifdef ENABLE_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
+
+#ifdef ENABLE_X11
 #include <gdk/gdkx.h>
+#endif
 
 #include "mate-screensaver.h"
 
@@ -54,6 +64,8 @@ struct GSMonitorPrivate {
 	GSFade* fade;
 	GSGrab* grab;
 	guint release_grab_id;
+	gboolean session_lock_pending;
+	gboolean quit_pending;
 };
 
 #define FADE_TIMEOUT 10000
@@ -75,6 +87,51 @@ static void manager_activated_cb(GSManager* manager, GSMonitor* monitor)
 static void manager_deactivated_cb(GSManager* manager, GSMonitor* monitor)
 {
 	gs_listener_set_active (monitor->priv->listener, FALSE);
+
+	if (monitor->priv->quit_pending)
+	{
+		monitor->priv->quit_pending = FALSE;
+		mate_screensaver_quit();
+	}
+}
+
+static void manager_session_lock_confirmed_cb(GSManager* manager, GSMonitor* monitor)
+{
+	/* The Wayland lock request is asynchronous.  Complete the listener
+	 * transition only after ext-session-lock-v1 sends "locked". */
+	monitor->priv->session_lock_pending = FALSE;
+	gs_listener_set_active (monitor->priv->listener, TRUE);
+}
+
+static void manager_session_lock_finished_cb(GSManager* manager, GSMonitor* monitor)
+{
+	if (monitor->priv->session_lock_pending)
+	{
+		/* Refused before "locked": the listener never went active, so
+		 * gs_listener_set_active (FALSE) would be a no-op. Deactivate the
+		 * manager directly. The idle notification is still armed so the
+		 * watcher is not deactivated while a lock is pending, keep it so
+		 * its resumed event can reset the idle state and a later idled
+		 * event can retry the lock. Recreating it here could immediately
+		 * report the still-idle seat again and cause a tight retry loop. */
+		monitor->priv->session_lock_pending = FALSE;
+		gs_manager_set_active (monitor->priv->manager, FALSE);
+	}
+	else
+	{
+		/* Finished after "locked" (the compositor ended a confirmed lock):
+		 * deactivate through the listener, which also emits
+		 * ActiveChanged (FALSE) and re-enables the idle watcher. */
+		gs_listener_set_active (monitor->priv->listener, FALSE);
+	}
+
+	/* Tell the lock is gone now to a quit that was waiting for the unlock  */
+	if (monitor->priv->quit_pending &&
+	    !gs_manager_get_active (monitor->priv->manager))
+	{
+		monitor->priv->quit_pending = FALSE;
+		mate_screensaver_quit ();
+	}
 }
 
 static gboolean watcher_idle_cb(GSWatcher* watcher, gboolean is_idle, GSMonitor* monitor)
@@ -190,11 +247,16 @@ static void gs_monitor_lock_screen(GSMonitor* monitor)
 
 static void gs_monitor_simulate_user_activity(GSMonitor* monitor)
 {
-	Display *display = gdk_x11_display_get_xdisplay (gdk_display_get_default ());
-	XScreenSaverSuspend (display, TRUE);
-	XSync (display, FALSE);
-	XScreenSaverSuspend (display, FALSE);
-	XSync (display, FALSE);
+#ifdef ENABLE_X11
+	if (GDK_IS_X11_DISPLAY (gdk_display_get_default ()))
+	{
+		Display *display = gdk_x11_display_get_xdisplay (gdk_display_get_default ());
+		XScreenSaverSuspend (display, TRUE);
+		XSync (display, FALSE);
+		XScreenSaverSuspend (display, FALSE);
+		XSync (display, FALSE);
+	}
+#endif
 
 	/* request that the manager unlock -
 	   will pop up a dialog if necessary */
@@ -216,8 +278,20 @@ static void listener_lock_cb(GSListener* listener, GSMonitor* monitor)
 
 static void listener_quit_cb(GSListener* listener, GSMonitor* monitor)
 {
-	gs_listener_set_active(monitor->priv->listener, FALSE);
-	mate_screensaver_quit();
+	if (gs_manager_get_active (monitor->priv->manager))
+	{
+		/* Quitting an active screensaver would unlock it without checking the
+		 * password. Authenticate first, then quit after deactivation.
+		 * Remember the request even when no new dialog is brought up:
+		 * request_unlock fails if the dialog is already showing, and the
+		 * user's next successful unlock must still end in the quit. */
+		monitor->priv->quit_pending = TRUE;
+		gs_manager_request_unlock (monitor->priv->manager);
+	}
+	else
+	{
+		mate_screensaver_quit();
+	}
 }
 
 static void listener_cycle_cb(GSListener* listener, GSMonitor* monitor)
@@ -235,14 +309,43 @@ static gboolean listener_active_changed_cb(GSListener* listener, gboolean active
 	gboolean res;
 	gboolean ret;
 	gboolean idle_watch_enabled;
+	gboolean manager_was_active;
 
+	/* On Wayland, activation has already prepared the saver while the
+	 * compositor lock is pending.  The confirmation callback below completes
+	 * the listener transition once the lock is confirmed. */
+	manager_was_active = gs_manager_get_active (monitor->priv->manager);
+
+	if (active && manager_was_active && !monitor->priv->session_lock_pending)
+	{
+		res = TRUE;
+	}
+	else
+	{
 	res = gs_manager_set_active(monitor->priv->manager, active);
+
+#ifdef ENABLE_WAYLAND
+	if (res && active && !manager_was_active &&
+	    GDK_IS_WAYLAND_DISPLAY (gdk_display_get_default ()))
+	{
+		/* Keep the public listener state inactive until the compositor sends
+		 * ext-session-lock-v1's locked event. */
+		monitor->priv->session_lock_pending = TRUE;
+		return FALSE;
+	}
+#endif
+	}
 
 	if (! res)
 	{
 		gs_debug("Unable to set manager active: %d", active);
 		ret = FALSE;
 		goto done;
+	}
+
+	if (!active)
+	{
+		monitor->priv->session_lock_pending = FALSE;
 	}
 
 	ret = TRUE;
@@ -316,6 +419,7 @@ static void _gs_monitor_update_from_prefs(GSMonitor* monitor, GSPrefs* prefs)
 	idle_detection_enabled = TRUE;
 
 	gs_watcher_set_enabled(monitor->priv->watcher, idle_detection_enabled);
+	gs_watcher_set_idle_timeout(monitor->priv->watcher, monitor->priv->prefs->timeout);
 
 	/* in the case where idle detection is reenabled we may need to
 	   activate the watcher too */
@@ -345,6 +449,9 @@ static void _gs_monitor_update_from_prefs(GSMonitor* monitor, GSPrefs* prefs)
 
 static void disconnect_listener_signals(GSMonitor* monitor)
 {
+	if (monitor->priv->listener == NULL)
+		return;
+
 	g_signal_handlers_disconnect_by_func(monitor->priv->listener, listener_lock_cb, monitor);
 	g_signal_handlers_disconnect_by_func(monitor->priv->listener, listener_quit_cb, monitor);
 	g_signal_handlers_disconnect_by_func(monitor->priv->listener, listener_cycle_cb, monitor);
@@ -377,6 +484,9 @@ static void on_watcher_status_message_changed(GSWatcher* watcher, GParamSpec* ps
 
 static void disconnect_watcher_signals(GSMonitor *monitor)
 {
+	if (monitor->priv->watcher == NULL)
+		return;
+
 	g_signal_handlers_disconnect_by_func(monitor->priv->watcher, watcher_idle_cb, monitor);
 	g_signal_handlers_disconnect_by_func(monitor->priv->watcher, watcher_idle_notice_cb, monitor);
 	g_signal_handlers_disconnect_by_func(monitor->priv->watcher, on_watcher_status_message_changed, monitor);
@@ -384,6 +494,9 @@ static void disconnect_watcher_signals(GSMonitor *monitor)
 
 static void connect_watcher_signals(GSMonitor *monitor)
 {
+	if (monitor->priv->watcher == NULL)
+		return;
+
 	g_signal_connect(monitor->priv->watcher, "idle-changed", G_CALLBACK(watcher_idle_cb), monitor);
 	g_signal_connect(monitor->priv->watcher, "idle-notice-changed", G_CALLBACK(watcher_idle_notice_cb), monitor);
 	g_signal_connect(monitor->priv->watcher, "notify::status-message", G_CALLBACK(on_watcher_status_message_changed), monitor);
@@ -392,18 +505,28 @@ static void connect_watcher_signals(GSMonitor *monitor)
 
 static void disconnect_manager_signals(GSMonitor* monitor)
 {
+	if (monitor->priv->manager == NULL)
+		return;
+
 	g_signal_handlers_disconnect_by_func(monitor->priv->manager, manager_activated_cb, monitor);
 	g_signal_handlers_disconnect_by_func(monitor->priv->manager, manager_deactivated_cb, monitor);
+	g_signal_handlers_disconnect_by_func(monitor->priv->manager, manager_session_lock_confirmed_cb, monitor);
+	g_signal_handlers_disconnect_by_func(monitor->priv->manager, manager_session_lock_finished_cb, monitor);
 }
 
 static void connect_manager_signals(GSMonitor* monitor)
 {
 	g_signal_connect(monitor->priv->manager, "activated", G_CALLBACK(manager_activated_cb), monitor);
 	g_signal_connect(monitor->priv->manager, "deactivated", G_CALLBACK(manager_deactivated_cb), monitor);
+	g_signal_connect(monitor->priv->manager, "session-lock-confirmed", G_CALLBACK(manager_session_lock_confirmed_cb), monitor);
+	g_signal_connect(monitor->priv->manager, "session-lock-finished", G_CALLBACK(manager_session_lock_finished_cb), monitor);
 }
 
 static void disconnect_prefs_signals(GSMonitor* monitor)
 {
+	if (monitor->priv->prefs == NULL)
+		return;
+
 	g_signal_handlers_disconnect_by_func(monitor->priv->prefs, _gs_monitor_update_from_prefs, monitor);
 }
 
@@ -417,6 +540,15 @@ static void gs_monitor_init(GSMonitor* monitor)
 
 	monitor->priv = gs_monitor_get_instance_private (monitor);
 
+	monitor->priv->watcher = gs_watcher_new();
+
+	if (monitor->priv->watcher == NULL)
+	{
+		g_critical("Unable to create an idle watcher for the current display "
+			   "backend; the screensaver will not run.");
+		return;
+	}
+
 	monitor->priv->prefs = gs_prefs_new();
 	connect_prefs_signals(monitor);
 
@@ -426,7 +558,6 @@ static void gs_monitor_init(GSMonitor* monitor)
 	monitor->priv->fade = gs_fade_new();
 	monitor->priv->grab = gs_grab_new();
 
-	monitor->priv->watcher = gs_watcher_new();
 	connect_watcher_signals(monitor);
 
 	monitor->priv->manager = gs_manager_new();
@@ -451,12 +582,18 @@ static void gs_monitor_finalize(GObject* object)
 	disconnect_manager_signals(monitor);
 	disconnect_prefs_signals(monitor);
 
-	g_object_unref(monitor->priv->fade);
-	g_object_unref(monitor->priv->grab);
-	g_object_unref(monitor->priv->watcher);
-	g_object_unref(monitor->priv->listener);
-	g_object_unref(monitor->priv->manager);
-	g_object_unref(monitor->priv->prefs);
+	if (monitor->priv->fade)
+		g_object_unref(monitor->priv->fade);
+	if (monitor->priv->grab)
+		g_object_unref(monitor->priv->grab);
+	if (monitor->priv->watcher)
+		g_object_unref(monitor->priv->watcher);
+	if (monitor->priv->listener)
+		g_object_unref(monitor->priv->listener);
+	if (monitor->priv->manager)
+		g_object_unref(monitor->priv->manager);
+	if (monitor->priv->prefs)
+		g_object_unref(monitor->priv->prefs);
 
 	G_OBJECT_CLASS(gs_monitor_parent_class)->finalize(object);
 }
@@ -466,6 +603,12 @@ GSMonitor* gs_monitor_new(void)
 	GSMonitor* monitor;
 
 	monitor = g_object_new(GS_TYPE_MONITOR, NULL);
+
+	if (monitor->priv->watcher == NULL)
+	{
+		g_object_unref(monitor);
+		return NULL;
+	}
 
 	return GS_MONITOR(monitor);
 }

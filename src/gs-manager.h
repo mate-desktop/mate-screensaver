@@ -49,6 +49,8 @@ typedef struct
 
 	void            (* activated)          (GSManager *manager);
 	void            (* deactivated)        (GSManager *manager);
+	void            (* session_lock_confirmed) (GSManager *manager);
+	void            (* session_lock_finished) (GSManager *manager);
 	void            (* auth_request_begin) (GSManager *manager);
 	void            (* auth_request_end)   (GSManager *manager);
 
@@ -102,6 +104,12 @@ void        gs_manager_show_message         (GSManager  *manager,
         const char *icon);
 gboolean    gs_manager_request_unlock       (GSManager  *manager);
 void        gs_manager_cancel_unlock_request (GSManager *manager);
+
+#ifdef ENABLE_WAYLAND
+#include <libwlembed-gtk3/libwlembed-gtk3.h>
+WleEmbeddedCompositor * gs_manager_get_compositor (GSManager *manager);
+void                    gs_manager_shutdown_wayland_compositor (void);
+#endif
 
 G_END_DECLS
 

@@ -562,7 +562,16 @@ listener_property_set_bool (GSListener *listener,
 	switch (prop_id)
 	{
 	case PROP_ACTIVE:
-		gs_listener_set_active (listener, value);
+		if (value)
+		{
+			gs_listener_set_active (listener, value);
+		}
+		else
+		{
+			/* Deactivation is an unlock request and must go through the
+			 * authenticated unlock dialog. */
+			g_signal_emit (listener, signals [SIMULATE_USER_ACTIVITY], 0);
+		}
 		ret = TRUE;
 		break;
 	default:
@@ -1532,7 +1541,7 @@ listener_dbus_handle_session_message (DBusConnection *connection,
 	}
 	if (dbus_message_is_method_call (message, GS_LISTENER_SERVICE, "Unlock"))
 	{
-		gs_listener_set_active (listener, FALSE);
+		g_signal_emit (listener, signals [SIMULATE_USER_ACTIVITY], 0);
 		return DBUS_HANDLER_RESULT_HANDLED;
 	}
 	if (dbus_message_is_method_call (message, GS_LISTENER_SERVICE, "Quit"))
