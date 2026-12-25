@@ -2199,6 +2199,9 @@ gs_lock_plug_init (GSLockPlug *plug)
 		}
 	}
 
+	/* Translators: window title that screen readers announce */
+	gtk_window_set_title (GTK_WINDOW (plug), _("Unlock Screen"));
+
 	plug->priv->timeout = DIALOG_TIMEOUT_MSEC;
 
 	g_signal_connect (plug, "key_press_event",
