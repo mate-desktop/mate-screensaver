@@ -32,6 +32,7 @@
 #include <gdk/gdkkeysyms.h>
 #include <gtk/gtk.h>
 #include <gtk/gtkx.h>
+#include <glib/gi18n.h>
 
 #include "gs-window.h"
 #include "gs-marshal.h"
@@ -1803,6 +1804,27 @@ gs_window_cancel_unlock_request (GSWindow  *window)
 	popdown_dialog (window);
 }
 
+/* The window is not managed, but assistive technologies present its
+ * title when it becomes active. */
+static void
+gs_window_update_title (GSWindow *window)
+{
+	const char *title;
+
+	if (window->priv->lock_enabled)
+	{
+		/* Translators: title of the lock window, announced by screen readers */
+		title = _("Locked Screen");
+	}
+	else
+	{
+		/* Translators: title of the screensaver window, announced by screen readers */
+		title = _("Screensaver");
+	}
+
+	gtk_window_set_title (GTK_WINDOW (window), title);
+}
+
 void
 gs_window_set_lock_enabled (GSWindow *window,
                             gboolean  lock_enabled)
@@ -1815,6 +1837,7 @@ gs_window_set_lock_enabled (GSWindow *window,
 	}
 
 	window->priv->lock_enabled = (lock_enabled != FALSE);
+	gs_window_update_title (window);
 	g_object_notify (G_OBJECT (window), "lock-enabled");
 }
 
@@ -2455,6 +2478,7 @@ gs_window_init (GSWindow *window)
 	window->priv->last_y = -1;
 
 	gtk_window_set_decorated (GTK_WINDOW (window), FALSE);
+	gs_window_update_title (window);
 
 	gtk_window_set_skip_taskbar_hint (GTK_WINDOW (window), TRUE);
 	gtk_window_set_skip_pager_hint (GTK_WINDOW (window), TRUE);
