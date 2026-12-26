@@ -1534,6 +1534,7 @@ gs_lock_plug_add_button (GSLockPlug  *plug,
 	                                   NULL));
 
 	gtk_widget_set_can_default (button, TRUE);
+	gtk_widget_set_receives_default (button, TRUE);
 
 	gtk_widget_show (button);
 
