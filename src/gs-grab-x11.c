@@ -122,18 +122,18 @@ gs_grab_get (GSGrab     *grab,
 	                        prepare_window_grab_cb,
 	                        NULL);
 
-	/* make it release grabbed pointer if requested and if any;
-	   time between grabbing and ungrabbing is minimal as grab was already
-	   completed once */
+	/* Release a pointer grab that is still held, but only the pointer:
+	 * releasing the keyboard as well would send FocusIn to the
+	 * application below the lock, which then reports itself active to
+	 * assistive technologies. */
 	if (status == GDK_GRAB_SUCCESS && no_pointer_grab &&
 	    gdk_display_device_is_grabbed (display, gdk_seat_get_pointer (seat)))
 	{
-		gs_grab_release (grab, FALSE);
-		gs_debug ("Regrabbing keyboard");
-		status = gdk_seat_grab (seat, window,
-		                        caps, TRUE,
-		                        (hide_cursor ? cursor : NULL),
-		                        NULL, NULL, NULL);
+		gs_debug ("Releasing the pointer grab");
+		/* GdkSeat can only release all devices */
+		G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+		gdk_device_ungrab (gdk_seat_get_pointer (seat), GDK_CURRENT_TIME);
+		G_GNUC_END_IGNORE_DEPRECATIONS
 	}
 
 	if (status == GDK_GRAB_SUCCESS)
@@ -236,11 +236,8 @@ gs_grab_move (GSGrab     *grab,
 	old_display = grab->priv->grab_display;
 	old_hide_cursor = grab->priv->hide_cursor;
 
-	if (old_window)
-	{
-		gs_grab_release (grab, FALSE);
-	}
-
+	/* Grab again without releasing first: a grab by the same client
+	 * replaces the one it holds, so the keyboard stays grabbed. */
 	result = gs_grab_get (grab, window, display,
 	                      no_pointer_grab, hide_cursor);
 
