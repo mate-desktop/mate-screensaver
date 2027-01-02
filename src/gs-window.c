@@ -3021,6 +3021,22 @@ gs_window_init (GSWindow *window)
 		}
 		else
 		{
+			gtk_widget_add_events (window->priv->drawing_area,
+			                       GDK_POINTER_MOTION_MASK
+			                       | GDK_BUTTON_PRESS_MASK
+			                       | GDK_SCROLL_MASK);
+			g_signal_connect_swapped (window->priv->drawing_area,
+			                          "motion-notify-event",
+			                          G_CALLBACK (gs_window_real_motion_notify_event),
+			                          window);
+			g_signal_connect_swapped (window->priv->drawing_area,
+			                          "button-press-event",
+			                          G_CALLBACK (gs_window_real_button_press_event),
+			                          window);
+			g_signal_connect_swapped (window->priv->drawing_area,
+			                          "scroll-event",
+			                          G_CALLBACK (gs_window_real_scroll_event),
+			                          window);
 			gs_debug ("Using WleGtkSocket for saver themes");
 		}
 
