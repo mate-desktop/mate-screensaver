@@ -31,9 +31,34 @@
 
 typedef struct
 {
+	GSSessionLockManager               *manager;
+	GSWindow                           *window;
 	struct ext_session_lock_surface_v1 *surface;
 	struct wl_output                   *output;
+	gboolean                            updates_frozen;
 } GSLockSurface;
+
+static void
+lock_surface_free (GSLockSurface *lock_surface)
+{
+	if (lock_surface == NULL)
+	{
+		return;
+	}
+
+	if (lock_surface->updates_frozen && lock_surface->window != NULL)
+	{
+		GdkWindow *gdk_window = gtk_widget_get_window (GTK_WIDGET (lock_surface->window));
+
+		if (gdk_window != NULL)
+		{
+			gdk_window_thaw_updates (gdk_window);
+		}
+		lock_surface->updates_frozen = FALSE;
+	}
+
+	g_free (lock_surface);
+}
 
 struct _GSSessionLockManager
 {
@@ -121,6 +146,17 @@ on_lock_finished (void                        *data,
 		{
 			GSLockSurface *lock_surface = value;
 
+			if (lock_surface->updates_frozen)
+			{
+				GdkWindow *gdk_window = gtk_widget_get_window (GTK_WIDGET (lock_surface->window));
+
+				if (gdk_window != NULL)
+				{
+					gdk_window_thaw_updates (gdk_window);
+				}
+				lock_surface->updates_frozen = FALSE;
+			}
+
 			if (lock_surface->surface != NULL)
 			{
 				ext_session_lock_surface_v1_destroy (lock_surface->surface);
@@ -160,8 +196,9 @@ on_surface_configure (void                               *data,
                       uint32_t                            width,
                       uint32_t                            height)
 {
-	GSWindow  *window = data;
-	GdkWindow *gdk_window;
+	GSLockSurface *lock_surface = data;
+	GSWindow      *window = lock_surface->window;
+	GdkWindow     *gdk_window;
 
 	/* Size the window before acknowledging the configure, and make sure
 	 * the GdkWindow still exists (the window may be going away). */
@@ -172,6 +209,12 @@ on_surface_configure (void                               *data,
 	}
 
 	ext_session_lock_surface_v1_ack_configure (surface, serial);
+
+	if (lock_surface->updates_frozen && gdk_window != NULL)
+	{
+		gdk_window_thaw_updates (gdk_window);
+		lock_surface->updates_frozen = FALSE;
+	}
 
 	gs_debug ("Lock surface configured: %ux%u", width, height);
 }
@@ -268,19 +311,26 @@ on_window_realize (GtkWidget            *widget,
 		return;
 	}
 
+	/* Prevent GDK from committing before the first configure is acked. */
+	gdk_window_freeze_updates (gdk_window);
+
 	surface = ext_session_lock_v1_get_lock_surface (manager->wl_lock, wl_surface, wl_output);
 	if (surface == NULL)
 	{
+		gdk_window_thaw_updates (gdk_window);
 		gs_debug ("Failed to create lock surface");
 		return;
 	}
 
-	ext_session_lock_surface_v1_add_listener (surface, &surface_listener, window);
-
 	lock_surface = g_new0 (GSLockSurface, 1);
+	lock_surface->manager = manager;
+	lock_surface->window = window;
 	lock_surface->surface = surface;
 	lock_surface->output = wl_output;
+	lock_surface->updates_frozen = TRUE;
 	g_hash_table_insert (manager->lock_surfaces, window, lock_surface);
+
+	ext_session_lock_surface_v1_add_listener (surface, &surface_listener, lock_surface);
 
 	wl_display_flush (gdk_wayland_display_get_wl_display (gdk_display_get_default ()));
 
@@ -304,7 +354,7 @@ gs_session_lock_manager_init (GSSessionLockManager *manager)
 	manager->lock_surfaces = g_hash_table_new_full (g_direct_hash,
 	                                                g_direct_equal,
 	                                                NULL,
-	                                                (GDestroyNotify) g_free);
+	                                                (GDestroyNotify) lock_surface_free);
 	wl_registry_add_listener (manager->wl_registry, &registry_listener, manager);
 	wl_display_roundtrip (wl_display);
 
@@ -523,13 +573,27 @@ gs_session_lock_manager_remove_window (GSSessionLockManager *manager,
 	          g_object_get_data (G_OBJECT (window), "monitor-model"));
 
 	lock_surface = g_hash_table_lookup (manager->lock_surfaces, window);
-	if (lock_surface != NULL && lock_surface->surface != NULL && !manager->finished)
+	if (lock_surface != NULL)
 	{
-		ext_session_lock_surface_v1_destroy (lock_surface->surface);
-		lock_surface->surface = NULL;
+		if (lock_surface->updates_frozen)
+		{
+			GdkWindow *gdk_window = gtk_widget_get_window (GTK_WIDGET (lock_surface->window));
+
+			if (gdk_window != NULL)
+			{
+				gdk_window_thaw_updates (gdk_window);
+			}
+			lock_surface->updates_frozen = FALSE;
+		}
+
+		if (lock_surface->surface != NULL && !manager->finished)
+		{
+			ext_session_lock_surface_v1_destroy (lock_surface->surface);
+			lock_surface->surface = NULL;
+		}
 	}
 
-	/* g_hash_table_remove frees the GSLockSurface (value destroy = g_free). */
+	/* g_hash_table_remove frees the GSLockSurface (value destroy = lock_surface_free). */
 	g_hash_table_remove (manager->lock_surfaces, window);
 }
 
