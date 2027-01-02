@@ -236,7 +236,8 @@ static void gs_monitor_lock_screen(GSMonitor* monitor)
 	if (!active) {
 		res = gs_listener_set_active(monitor->priv->listener, TRUE);
 
-		if (!res)
+		/* FALSE also means the compositor has not confirmed the lock yet */
+		if (!res && !monitor->priv->session_lock_pending)
 		{
 			/* if we've failed then restore lock status */
 			gs_manager_set_lock_active(monitor->priv->manager, locked);
