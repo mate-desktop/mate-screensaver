@@ -31,6 +31,7 @@
 #include <gdk/gdk.h>
 #include <gdk/gdkkeysyms.h>
 #include <gtk/gtk.h>
+#include <glib/gi18n.h>
 
 #ifdef ENABLE_X11
 #include <gdk/gdkx.h>
@@ -2887,6 +2888,27 @@ gs_window_class_init (GSWindowClass *klass)
 	g_object_class_install_properties (object_class, N_PROPERTIES, obj_properties);
 }
 
+/* The window is not managed, but assistive technologies present its
+ * title when it becomes active. */
+static void
+gs_window_update_title (GSWindow *window)
+{
+	const char *title;
+
+	if (window->priv->lock_enabled)
+	{
+		/* Translators: title of the lock window, announced by screen readers */
+		title = _("Locked Screen");
+	}
+	else
+	{
+		/* Translators: title of the screensaver window, announced by screen readers */
+		title = _("Screensaver");
+	}
+
+	gtk_window_set_title (GTK_WINDOW (window), title);
+}
+
 static void
 gs_window_init (GSWindow *window)
 {
@@ -2951,6 +2973,7 @@ gs_window_init (GSWindow *window)
 #endif
 
 	gtk_window_set_decorated (GTK_WINDOW (window), FALSE);
+	gs_window_update_title (window);
 
 	gtk_window_set_skip_taskbar_hint (GTK_WINDOW (window), TRUE);
 	gtk_window_set_skip_pager_hint (GTK_WINDOW (window), TRUE);
@@ -3072,6 +3095,7 @@ gs_window_set_lock_enabled (GSWindow  *window,
 	if (window->priv->lock_enabled != lock_enabled)
 	{
 		window->priv->lock_enabled = (lock_enabled != FALSE);
+		gs_window_update_title (window);
 		g_object_notify (G_OBJECT (window), "lock-enabled");
 	}
 }
