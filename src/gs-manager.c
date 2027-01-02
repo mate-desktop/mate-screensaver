@@ -38,6 +38,9 @@
 
 #define MATE_DESKTOP_USE_UNSTABLE_API
 #include <libmate-desktop/mate-bg.h>
+#ifdef HAVE_MATE_MONITOR_INFO
+#include <libmate-desktop/mate-monitor-info.h>
+#endif
 
 #include "gs-prefs.h"        /* for GSSaverMode */
 
@@ -1235,6 +1238,37 @@ window_deactivated_cb (GSWindow  *window,
 	g_idle_add (window_deactivated_idle, manager);
 }
 
+static GdkMonitor *
+find_monitor_for_unlock (GdkDisplay *display)
+{
+#if defined (ENABLE_WAYLAND) && defined (HAVE_MATE_MONITOR_INFO)
+	if (GDK_IS_WAYLAND_DISPLAY (display))
+	{
+		MateMonitorInfo *info;
+		int              n_monitors;
+		int              i;
+
+		info = mate_monitor_info_get_for_display (display);
+		if (info != NULL && mate_monitor_info_has_protocol (info))
+		{
+			n_monitors = gdk_display_get_n_monitors (display);
+			for (i = 0; i < n_monitors; i++)
+			{
+				GdkMonitor *monitor;
+
+				monitor = gdk_display_get_monitor (display, i);
+				if (mate_monitor_info_is_primary (info, monitor))
+				{
+					return monitor;
+				}
+			}
+		}
+	}
+#endif
+
+	return NULL;
+}
+
 static GSWindow *
 find_window_at_pointer (GSManager *manager)
 {
@@ -1253,9 +1287,13 @@ find_window_at_pointer (GSManager *manager)
 		return NULL;
 	}
 
-	device = gdk_seat_get_pointer (gdk_display_get_default_seat (display));
-	gdk_device_get_position (device, NULL, &x, &y);
-	monitor = gdk_display_get_monitor_at_point (display, x, y);
+	monitor = find_monitor_for_unlock (display);
+	if (monitor == NULL)
+	{
+		device = gdk_seat_get_pointer (gdk_display_get_default_seat (display));
+		gdk_device_get_position (device, NULL, &x, &y);
+		monitor = gdk_display_get_monitor_at_point (display, x, y);
+	}
 
 	/* Find the gs-window that is on that monitor */
 	window = NULL;
@@ -1317,9 +1355,13 @@ manager_maybe_grab_window (GSManager *manager,
 	gboolean    grabbed;
 
 	display = gdk_display_get_default ();
-	device = gdk_seat_get_pointer (gdk_display_get_default_seat (display));
-	gdk_device_get_position (device, NULL, &x, &y);
-	monitor = gdk_display_get_monitor_at_point (display, x, y);
+	monitor = find_monitor_for_unlock (display);
+	if (monitor == NULL)
+	{
+		device = gdk_seat_get_pointer (gdk_display_get_default_seat (display));
+		gdk_device_get_position (device, NULL, &x, &y);
+		monitor = gdk_display_get_monitor_at_point (display, x, y);
+	}
 
 	gdk_display_flush (display);
 	grabbed = FALSE;

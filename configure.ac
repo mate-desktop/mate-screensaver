@@ -127,6 +127,19 @@ else
   AC_SUBST(MATE_SCREENSAVER_LIBS)
 fi
 
+save_CPPFLAGS="$CPPFLAGS"
+save_LIBS="$LIBS"
+CPPFLAGS="$CPPFLAGS $MATE_SCREENSAVER_CFLAGS -DMATE_DESKTOP_USE_UNSTABLE_API"
+LIBS="$LIBS $MATE_SCREENSAVER_LIBS"
+AC_CHECK_HEADER([libmate-desktop/mate-monitor-info.h],
+  [AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <libmate-desktop/mate-monitor-info.h>]],
+                                  [[MateMonitorInfo *info = mate_monitor_info_get_for_display (gdk_display_get_default ());
+                                    (void) mate_monitor_info_has_protocol (info);
+                                    (void) mate_monitor_info_is_primary (info, NULL);]])],
+    [AC_DEFINE(HAVE_MATE_MONITOR_INFO, 1, [Define if libmate-desktop has MateMonitorInfo])])])
+CPPFLAGS="$save_CPPFLAGS"
+LIBS="$save_LIBS"
+
 PKG_CHECK_MODULES(MATE_SCREENSAVER_DIALOG,
         gio-2.0 >= $GLIB_REQUIRED_VERSION
         gthread-2.0
